@@ -72,6 +72,9 @@ NOTE = ('\n\n（指令台附註：這件工作從辦公室指令台來。辦公�
         '回覆最後一行寫「【完成】做完了什麼」，需要老師決定時寫「【待確認】要確認什麼」（20 字以內）。'
         '要交給同事時，在那一行上面另起一行寫「【交接】備課／出題／審題／排版／數學：要做的事和檔案路徑」。）')
 
+LOGIN_MSG = ('Claude 的登入過期了，這件事沒有做。請到辦公室資料夾點兩下「登入Claude.bat」，'
+             '在跳出的網頁登入你的 Claude 帳號，完成後回來把剛才的指令再送一次。')
+
 LONG_CONTEXT = 60_000    # 對話超過這麼多 token，就不再自動接著聊、改開新對話
 
 _lock = threading.RLock()
@@ -334,6 +337,7 @@ def run_job(key, text, conv):
             except Exception:
                 pass
             got_result = False
+            auth_err = False
             texts = []
             steps = 0
             for raw in proc.stdout:
@@ -373,7 +377,12 @@ def run_job(key, text, conv):
                     ctx = conv.get('context', 0)
                     secs = round((ev.get('duration_ms') or 0) / 1000)
                     if ev.get('is_error'):
-                        add_event(key, 'error', '做到一半出錯了：' + brief(ev.get('result') or ev.get('subtype'), 200), conv)
+                        res = str(ev.get('result') or ev.get('subtype') or '')
+                        if 'authenticat' in res.lower() or 'auth login' in res.lower() or 'setup-token' in res.lower():
+                            auth_err = True
+                            add_event(key, 'error', LOGIN_MSG, conv)
+                        else:
+                            add_event(key, 'error', '做到一半出錯了：' + brief(res, 200), conv)
                     add_event(key, 'done', f'花了 {secs // 60} 分 {secs % 60} 秒・{steps} 個步驟・對話長度約 {round(ctx / 1000)}k', conv, context=ctx)
                     final_text = ev.get('result') or '\n'.join(texts)
             proc.wait()
@@ -401,7 +410,7 @@ def run_job(key, text, conv):
                 add_event(key, 'sys', '之前的對話接不上了，改用新的對話重做一次。', conv)
                 continue
             if 'login' in low or 'api key' in low or 'authenticat' in low:
-                msg = 'Claude Code 還沒登入。請開一個命令列視窗輸入 claude，照畫面登入一次，再回來重送。'
+                msg = LOGIN_MSG
             else:
                 msg = 'Claude Code 沒有正常結束。' + (('訊息：' + brief(err, 300)) if err.strip() else '')
             add_event(key, 'error', msg, conv)
@@ -416,6 +425,10 @@ def run_job(key, text, conv):
         save_sessions()
         return
 
+    if auth_err:                 # 登入過期：這件事其實沒做，不要標成「完成」
+        board_update(key, 'waiting', 'Claude 登入過期，請重新登入', log=(key, '沒做到（Claude 登入過期）：' + brief(text, 24)))
+        save_sessions()
+        return
     if key == 'beike':
         update_poster()          # 芋圓可能改了進度清單，海報跟著更新
     status, task, handoffs = parse_ending(final_text, text)
